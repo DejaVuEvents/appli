@@ -2,7 +2,8 @@ import {
   Document, Page, Text, View, StyleSheet, Image, Svg, Polyline, Circle,
   renderToBuffer,
 } from "@react-pdf/renderer";
-import { euros, dateFr } from "@/lib/format";
+import { dateFr } from "@/lib/format";
+import { eurosPdf as euros, textePdf } from "./texte";
 import { carteStatique } from "@/lib/carte-statique";
 import { resoudreLogo } from "./logo";
 import type { ParametresEntreprise } from "@/lib/types";
@@ -48,7 +49,7 @@ const s = StyleSheet.create({
 
 /** Nombres en français : virgule décimale, comme partout ailleurs dans les documents. */
 const nb = (v: number, dec = 1) =>
-  v.toLocaleString("fr-FR", { minimumFractionDigits: dec, maximumFractionDigits: dec });
+  textePdf(v.toLocaleString("fr-FR", { minimumFractionDigits: dec, maximumFractionDigits: dec }));
 
 const duree = (min: number) => (min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, "0")}`);
 

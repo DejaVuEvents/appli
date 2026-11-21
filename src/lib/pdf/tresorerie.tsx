@@ -1,5 +1,6 @@
 import { Document, Page, Text, View, StyleSheet, renderToBuffer } from "@react-pdf/renderer";
-import { euros, dateFr } from "@/lib/format";
+import { dateFr } from "@/lib/format";
+import { eurosPdf as euros } from "./texte";
 import { typeLabel } from "@/lib/finance";
 import type { EcritureFinanciere } from "@/lib/types";
 
@@ -62,7 +63,7 @@ function TresoPDF(a: TresoPdfArgs) {
             <Text style={s.cCat}>{[typeLabel(e.type), e.specification].filter(Boolean).join(" / ") || "—"}</Text>
             <Text style={s.cDen}>{e.denomination ?? "—"}{e.statut === "previsionnel" ? " (prév.)" : ""}</Text>
             <Text style={[s.cMt, { color: e.sens === "entree" ? C.green : C.red }]}>
-              {e.sens === "entree" ? "+" : "−"} {euros(e.montant_ttc)}
+              {e.sens === "entree" ? "+" : "–"} {euros(e.montant_ttc)}
             </Text>
             <Text style={s.cSolde}>{euros(e.soldeCumule)}</Text>
           </View>
@@ -70,7 +71,7 @@ function TresoPDF(a: TresoPdfArgs) {
 
         <View style={s.totBox}>
           <View style={s.totRow}><Text style={{ color: C.muted }}>Total entrées</Text><Text style={{ color: C.green }}>+ {euros(a.totalEntrees)}</Text></View>
-          <View style={s.totRow}><Text style={{ color: C.muted }}>Total sorties</Text><Text style={{ color: C.red }}>− {euros(a.totalSorties)}</Text></View>
+          <View style={s.totRow}><Text style={{ color: C.muted }}>Total sorties</Text><Text style={{ color: C.red }}>– {euros(a.totalSorties)}</Text></View>
           <View style={s.totStrong}><Text>Solde projeté final</Text><Text>{euros(a.soldeFinal)}</Text></View>
         </View>
 

@@ -139,7 +139,7 @@ function DocPDF({ contenu, doc, logo }: { contenu: DocContenu; doc: { type: "dev
         {/* Totaux */}
         <View style={s.totBox}>
           <View style={s.totRow}><Text style={s.muted}>Sous-total HT</Text><Text>{eur(totaux.sousTotalHT)}</Text></View>
-          {totaux.remiseHT > 0 ? <View style={s.totRow}><Text style={s.muted}>Remise HT</Text><Text>− {eur(totaux.remiseHT)}</Text></View> : null}
+          {totaux.remiseHT > 0 ? <View style={s.totRow}><Text style={s.muted}>Remise HT</Text><Text>– {eur(totaux.remiseHT)}</Text></View> : null}
           <View style={s.totStrong}><Text>Total HT</Text><Text>{eur(totaux.totalHT)}</Text></View>
           {tva.taux > 0 ? <View style={s.totRow}><Text style={s.muted}>TVA {tva.taux} %</Text><Text>{eur(tva.montant)}</Text></View> : null}
           <View style={s.totStrong}><Text>Total TTC</Text><Text>{eur(tva.totalTtc)}</Text></View>

@@ -1,5 +1,5 @@
 import { Document, Page, Text, View, StyleSheet, renderToBuffer } from "@react-pdf/renderer";
-import { euros } from "@/lib/format";
+import { eurosPdf as euros } from "./texte";
 import type { BilanActifPassif } from "@/lib/bilan";
 
 const C = { border: "#222", muted: "#666", line: "#ccc", bg: "#f3f4f6", green: "#15803d", red: "#dc2626" };

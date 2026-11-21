@@ -12,6 +12,7 @@ import { calculerTrajet, itineraire } from "@/lib/routage";
 import { prevenirValideurs, produireReleveTrajet, releveItineraire } from "@/lib/ndf-soumission";
 import { coutTrajet, libelleTrajet, type ModeTrajet } from "@/lib/trajet";
 import { BUCKET_PRIVE, urlDocument } from "@/lib/storage";
+import { chargerEcrituresNdf, ecritureNdfPourVirement, fusionnerNdfDansVirement, TOLERANCE_JOURS } from "@/lib/rapprochement-ndf";
 
 type Supa = Awaited<ReturnType<typeof createSupabase>>;
 
@@ -646,6 +647,32 @@ export async function marquerNDFRemboursee(noteId: string, formData?: FormData) 
   const { data: dm } = await supabase.from("note_frais").select("demandeur_id").eq("id", noteId).maybeSingle();
   await assertSignee(supabase, noteId, dm?.demandeur_id ?? null);
   const dateVirement = str(formData?.get("date_virement") ?? null) ?? new Date().toISOString().slice(0, 10);
+
+  // Le virement est peut-être déjà arrivé par Qonto : on adosse alors la note à ce
+  // mouvement bancaire plutôt que de créer une seconde sortie réelle (double compte).
+  const [ndfEcr] = await chargerEcrituresNdf(supabase, { noteId });
+  if (ndfEcr) {
+    const { data: virements } = await supabase
+      .from("ecriture_financiere")
+      .select("id, date, montant_ttc, sens, denomination")
+      .not("qonto_transaction_id", "is", null)
+      .is("note_frais_id", null)
+      .eq("sens", "sortie")
+      .eq("montant_ttc", ndfEcr.montant_ttc);
+    const tVir = new Date(dateVirement).getTime();
+    const proches = (virements ?? []).filter((v) => Math.abs(new Date(v.date).getTime() - tVir) <= TOLERANCE_JOURS * 86_400_000);
+    const v = proches.find((x) => ecritureNdfPourVirement(x, [ndfEcr]));
+    if (v && (await fusionnerNdfDansVirement(supabase, { virementId: v.id, ecritureNdfId: ndfEcr.id, noteId }))) {
+      await supabase.from("ecriture_financiere").update({ valide: true }).eq("id", v.id);
+      revalidatePath(`/notes-frais/${noteId}`);
+      revalidatePath("/notes-frais");
+      revalidatePath("/finance");
+      revalidatePath("/finance/journal");
+      revalidatePath("/finance/previsionnel");
+      return;
+    }
+  }
+
   await supabase
     .from("ecriture_financiere")
     .update({ statut: "reel", date: dateVirement, valide: true })

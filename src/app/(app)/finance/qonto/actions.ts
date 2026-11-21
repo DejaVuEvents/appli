@@ -5,6 +5,7 @@ import { createClient } from "@/lib/supabase/server";
 import { fetchQontoTransactions, fetchQontoAttachment, fetchQontoOrg, mapQontoCategorie, dateParis, soldeDeReference } from "@/lib/qonto";
 import type { QontoTransaction } from "@/lib/qonto";
 import { BUCKET_PRIVE } from "@/lib/storage";
+import { rattacherVirementsNdf } from "@/lib/rapprochement-ndf";
 
 export type QontoPreviewItem = {
   transaction_id: string;
@@ -332,8 +333,16 @@ export async function importQontoTransactions(
       facture: factureUrls[i] ?? null,
     }));
 
-    const { error } = await supabase.from("ecriture_financiere").insert(rows);
+    const { data: inserees, error } = await supabase
+      .from("ecriture_financiere")
+      .insert(rows)
+      .select("id, date, montant_ttc, sens, denomination");
     if (error) return { ok: false, error: error.message };
+
+    // Remboursements de notes de frais : le virement prend la place de l'écriture que la
+    // note avait créée (prévue, ou déjà marquée remboursée). Sans ça, la sortie compte
+    // deux fois et l'outil s'écarte de Qonto du montant des notes remboursées.
+    await rattacherVirementsNdf(supabase, inserees ?? []);
 
     // Consommation des prévisions correspondantes : quand la vraie transaction arrive,
     // la prévision qu'elle réalise disparaît, sinon le solde projeté la compte deux fois.

@@ -4,7 +4,7 @@ import { Field, Select } from "@/components/form";
 import { SubmitButton } from "@/components/submit-button";
 import { ConfirmButton } from "@/components/confirm-button";
 import { Modal, ModalForm } from "@/components/modal";
-import { LignesEditor, type BlocData, type RefInfo } from "./lignes-editor";
+import { LignesEditor, type BlocData, type SectionData, type RefInfo } from "./lignes-editor";
 import { StatutSelect } from "./[id]/statut-select";
 import {
   updateRemiseGlobale,
@@ -83,38 +83,65 @@ export async function DevisBuilder(props: {
     [BUCKETS.TECH]: categories.find((c) => c.nom === "Technique")?.id,
     [BUCKETS.TRANSPORT]: categories.find((c) => c.nom === "Transport")?.id,
   };
-  const lignesParBucket = new Map<string, LignePrestation[]>();
-  for (const l of lignes) {
-    const b = bucketPour(l.designation, l.categorie_id ? catNomById.get(l.categorie_id) ?? null : null);
-    if (!lignesParBucket.has(b)) lignesParBucket.set(b, []);
-    lignesParBucket.get(b)!.push(l);
-  }
   // Les familles (Lumière, Son, Structure…) organisent une PRESTATION. Sur une vente
   // elles n'ont pas d'objet : on liste le matériel cédé et l'installation d'une traite.
   const estVente = devis.nature === "vente";
-  const blocs: { catId: string | null; nom: string; lignes: LignePrestation[] }[] = estVente
-    ? [{ catId: null, nom: "Matériel et installation", lignes }]
-    : ORDRE_BUCKETS.map((b) => ({
-        catId: bucketCatId[b] ?? null, nom: b, lignes: lignesParBucket.get(b) ?? [],
-      }));
+
+  // Sections = les salles du devis (Chapiteau, Salle Lulu…). Un devis sans section
+  // garde exactement sa forme d'avant : un seul bloc, sans en-tête de section.
+  const { data: sectionsData } = await supabase
+    .from("devis_section")
+    .select("id, nom, ordre")
+    .eq("devis_id", devis.id)
+    .order("ordre");
+  const sections = (sectionsData ?? []) as { id: string; nom: string; ordre: number }[];
+
+  const ligneData = (l: LignePrestation) => ({
+    id: l.id, reference_id: l.reference_id, designation: l.designation, quantite: l.quantite, unite: l.unite,
+    prix_unitaire: Number(l.prix_unitaire ?? 0), prix_total: l.prix_total,
+    remise_type: (l.remise_type as string) ?? "pct", remise_valeur: Number(l.remise_valeur ?? 0),
+    est_accessoire_auto: l.est_accessoire_auto,
+    ligne_parent_id: l.ligne_parent_id,
+    poids_kg: l.poids_kg, puissance_w: l.puissance_w, intensite_a: l.intensite_a, phase: l.phase,
+    options: optionsPourLigne(l).map((o) => ({ ruleId: o.id, nom: o.accessoire?.nom ?? "" })),
+  });
+
+  // Les blocs d'une section : les mêmes familles qu'avant, appliquées à ses lignes.
+  const blocsPour = (ls: LignePrestation[], titreVente: string): BlocData[] => {
+    if (estVente) return [{ catId: null, nom: titreVente, lignes: ls.map(ligneData) }];
+    const parBucket = new Map<string, LignePrestation[]>();
+    for (const l of ls) {
+      const b = bucketPour(l.designation, l.categorie_id ? catNomById.get(l.categorie_id) ?? null : null);
+      if (!parBucket.has(b)) parBucket.set(b, []);
+      parBucket.get(b)!.push(l);
+    }
+    return ORDRE_BUCKETS.map((b) => ({
+      catId: bucketCatId[b] ?? null, nom: b, lignes: (parBucket.get(b) ?? []).map(ligneData),
+    }));
+  };
+
   // Catégories proposées dans le formulaire « + Ajouter » = les 4 familles.
   const catsDevis = estVente
     ? []
     : (ORDRE_BUCKETS.map((b) => ({ id: bucketCatId[b] ?? "", nom: b })).filter((c) => c.id) as { id: string; nom: string }[]);
 
   // Données sérialisables pour l'éditeur client (drag-and-drop + édition inline).
-  const blocsData: BlocData[] = blocs.map((b) => ({
-    catId: b.catId, nom: b.nom,
-    lignes: b.lignes.map((l) => ({
-      id: l.id, reference_id: l.reference_id, designation: l.designation, quantite: l.quantite, unite: l.unite,
-      prix_unitaire: Number(l.prix_unitaire ?? 0), prix_total: l.prix_total,
-      remise_type: (l.remise_type as string) ?? "pct", remise_valeur: Number(l.remise_valeur ?? 0),
-      est_accessoire_auto: l.est_accessoire_auto,
-      ligne_parent_id: l.ligne_parent_id,
-      poids_kg: l.poids_kg, puissance_w: l.puissance_w, intensite_a: l.intensite_a, phase: l.phase,
-      options: optionsPourLigne(l).map((o) => ({ ruleId: o.id, nom: o.accessoire?.nom ?? "" })),
-    })),
+  const sectionsData2: SectionData[] = sections.map((sec) => ({
+    id: sec.id,
+    nom: sec.nom,
+    blocs: blocsPour(lignes.filter((l) => l.section_id === sec.id), ""),
   }));
+  // Le bloc sans section ferme la liste : techniciens, transport, tout ce qui ne
+  // tient pas dans une salle. Nommé seulement quand des sections existent, sinon
+  // on afficherait « Général » sur un devis qui n'a jamais eu de section.
+  sectionsData2.push({
+    id: null,
+    nom: sections.length > 0 ? "Général" : "",
+    blocs: blocsPour(
+      sections.length > 0 ? lignes.filter((l) => !l.section_id) : lignes,
+      "Matériel et installation",
+    ),
+  });
 
   // Fiche produit au clic sur une ligne : specs techniques + unités réservées pour l'événement.
   const ligneRefIds = [...new Set(lignes.filter((l) => l.reference_id).map((l) => l.reference_id as string))];
@@ -214,7 +241,7 @@ export async function DevisBuilder(props: {
           </p>
         )}
         {/* Catégories pré-placées — éditeur avec drag-and-drop + édition inline */}
-        <LignesEditor prestationId={id} devisId={devis.id} blocs={blocsData} references={references} categories={catsDevis} arbreCategories={categories} vente={estVente} infosRef={infosRef} />
+        <LignesEditor prestationId={id} devisId={devis.id} sections={sectionsData2} references={references} categories={catsDevis} arbreCategories={categories} vente={estVente} infosRef={infosRef} />
 
         {/* Remise globale */}
         <section>

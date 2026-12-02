@@ -545,7 +545,13 @@ export default async function DevisEditorPage({
             <span className="shrink-0 text-xs font-semibold text-amber-700 dark:text-amber-400">Ouvrir le PDF →</span>
           </a>
         )}
-        {contenu.groupes.map((g) => (
+        {contenu.sections.map((sec, iSec) => (
+          <div key={`${sec.nom}-${iSec}`} className="space-y-3">
+            {/* Nom de salle seulement si le devis en a : sinon rien ne change. */}
+            {(contenu.sections.length > 1 || sec.nom) && (
+              <h3 className="border-b-2 border-border pb-1 text-base font-bold">{sec.nom || "Général"}</h3>
+            )}
+            {sec.groupes.map((g) => (
           <Card key={g.nom} className="overflow-hidden">
             <div className="border-b border-border bg-surface px-4 py-2 text-sm font-semibold">{g.nom}</div>
             <div className="divide-y divide-border">
@@ -567,6 +573,14 @@ export default async function DevisEditorPage({
               ))}
             </div>
           </Card>
+            ))}
+            {(contenu.sections.length > 1 || sec.nom) && (
+              <div className="flex justify-end gap-3 text-sm">
+                <span className="text-muted">Sous-total {sec.nom || "Général"}</span>
+                <span className="font-semibold tabular-nums">{euros(sec.sousTotal)}</span>
+              </div>
+            )}
+          </div>
         ))}
         {contenu.coefficientDuree !== 1 && contenu.surchargeDuree !== 0 && (
           <Card className="flex items-center justify-between px-4 py-2.5 text-sm">

@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import Link from "next/link";
 import { IconDownload } from "@/components/icons";
 import { SousLocationBadge } from "@/components/sous-location-badge";
@@ -56,6 +57,11 @@ export default async function DocumentPage({
       supabase.from("parametres_entreprise").select("*").limit(1).maybeSingle(),
       supabase.from("devis_facture").select("*").eq("devis_id", devisId).eq("type", type).maybeSingle(),
     ]);
+  const { data: sectionsData } = await supabase
+    .from("devis_section")
+    .select("id, nom, ordre")
+    .eq("devis_id", devisId)
+    .order("ordre");
 
   // Sous-location : matériel loué à un fournisseur. Repéré dans l'outil seulement
   // (pastille masquée à l'impression et absente du PDF).
@@ -95,13 +101,33 @@ export default async function DocumentPage({
   // Regroupement en 4 familles (Lumière & Effets / Son / Structure / Technique),
   // cohérent avec le constructeur — voir src/lib/devis-buckets.ts.
   const catById = new Map(categories.map((c) => [c.id, c]));
-  const groupes = new Map<string, LigneRow[]>();
-  for (const l of lignes) {
-    const nom = bucketPour(l.designation, l.categorie_id ? catById.get(l.categorie_id)?.nom ?? null : null);
-    if (!groupes.has(nom)) groupes.set(nom, []);
-    groupes.get(nom)!.push(l);
+  const familles = (ls: LigneRow[]): [string, LigneRow[]][] => {
+    const g = new Map<string, LigneRow[]>();
+    for (const l of ls) {
+      const nom = bucketPour(l.designation, l.categorie_id ? catById.get(l.categorie_id)?.nom ?? null : null);
+      if (!g.has(nom)) g.set(nom, []);
+      g.get(nom)!.push(l);
+    }
+    return ORDRE_BUCKETS.filter((b) => g.has(b)).map((nom) => [nom, g.get(nom)!] as [string, LigneRow[]]);
+  };
+  const brutDe = (ls: LigneRow[]) =>
+    Math.round(ls.reduce((t, l) => t + Number(l.prix_unitaire ?? 0) * l.quantite, 0) * 100) / 100;
+
+  // Sections (salles) du devis. Sans section, une seule section anonyme : le
+  // document rend exactement comme avant.
+  const sectionsRows = (sectionsData ?? []) as { id: string; nom: string; ordre: number }[];
+  const sectionsDoc: { nom: string; groupes: [string, LigneRow[]][]; sousTotal: number }[] = [];
+  if (sectionsRows.length > 0) {
+    for (const sr of sectionsRows) {
+      const ls = lignes.filter((l) => (l as { section_id?: string | null }).section_id === sr.id);
+      sectionsDoc.push({ nom: sr.nom, groupes: familles(ls), sousTotal: brutDe(ls) });
+    }
+    const reste = lignes.filter((l) => !(l as { section_id?: string | null }).section_id);
+    if (reste.length > 0) sectionsDoc.push({ nom: "", groupes: familles(reste), sousTotal: brutDe(reste) });
+  } else {
+    sectionsDoc.push({ nom: "", groupes: familles(lignes), sousTotal: brutDe(lignes) });
   }
-  const groupesTries: [string, LigneRow[]][] = ORDRE_BUCKETS.filter((b) => groupes.has(b)).map((nom) => [nom, groupes.get(nom)!] as [string, LigneRow[]]);
+  const parSalles = sectionsDoc.length > 1 || sectionsDoc[0].nom !== "";
 
   const titre = type === "devis" ? "Devis" : "Facture";
   const numero = doc?.numero ?? null;
@@ -215,8 +241,24 @@ export default async function DocumentPage({
             </tr>
           </thead>
           <tbody>
-            {groupesTries.map(([nom, items]) => (
-              <DocGroup key={nom} nom={nom} items={items} sousLoc={sousLocParRef} estVente={estVente} />
+            {sectionsDoc.map((sec, iSec) => (
+              <Fragment key={`${sec.nom}-${iSec}`}>
+                {/* Nom de salle en tête de bloc : le client lit salle par salle. */}
+                {parSalles && (
+                  <tr>
+                    <td colSpan={5} className="border-b-2 border-foreground pb-1 pt-5 text-base font-bold">{sec.nom || "Général"}</td>
+                  </tr>
+                )}
+                {sec.groupes.map(([nom, items]) => (
+                  <DocGroup key={nom} nom={nom} items={items} sousLoc={sousLocParRef} estVente={estVente} />
+                ))}
+                {parSalles && (
+                  <tr className="border-b border-border/60">
+                    <td colSpan={4} className="py-1.5 text-right font-semibold">Sous-total {sec.nom || "Général"}</td>
+                    <td className="py-1.5 text-right font-semibold">{euros(sec.sousTotal)}</td>
+                  </tr>
+                )}
+              </Fragment>
             ))}
             {coeffDuree !== 1 && surchargeDuree !== 0 && (
               <tr className="border-b border-border/60">

@@ -96,20 +96,36 @@ export default async function ApercuDevisPage({
               </tr>
             </thead>
             <tbody>
-              {c.groupes.map((g) => (
-                <Fragment key={g.nom}>
-                  <tr className="border-b border-border/60">
-                    <td colSpan={5} className="pt-3 pb-1 font-semibold uppercase tracking-wide text-muted">{g.nom}</td>
-                  </tr>
-                  {g.items.map((l) => (
-                    <tr key={l.id} className="border-b border-border/60">
-                      <td className="py-1.5">{l.designation}</td>
-                      <td className="py-1.5 text-right">{l.quantite}</td>
-                      <td className="py-1.5">{l.unite ?? ""}</td>
-                      <td className="py-1.5 text-right">{euros(l.prix_unitaire)}</td>
-                      <td className="py-1.5 text-right">{euros(l.prix_total)}</td>
+              {c.sections.map((sec, iSec) => (
+                <Fragment key={`${sec.nom}-${iSec}`}>
+                  {/* Nom de salle en tête de bloc — absent si le devis n'a pas de section. */}
+                  {(c.sections.length > 1 || sec.nom) && (
+                    <tr>
+                      <td colSpan={5} className="border-b-2 border-foreground pb-1 pt-5 text-base font-bold">{sec.nom || "Général"}</td>
                     </tr>
+                  )}
+                  {sec.groupes.map((g) => (
+                    <Fragment key={g.nom}>
+                      <tr className="border-b border-border/60">
+                        <td colSpan={5} className="pt-3 pb-1 font-semibold uppercase tracking-wide text-muted">{g.nom}</td>
+                      </tr>
+                      {g.items.map((l) => (
+                        <tr key={l.id} className="border-b border-border/60">
+                          <td className="py-1.5">{l.designation}</td>
+                          <td className="py-1.5 text-right">{l.quantite}</td>
+                          <td className="py-1.5">{l.unite ?? ""}</td>
+                          <td className="py-1.5 text-right">{euros(l.prix_unitaire)}</td>
+                          <td className="py-1.5 text-right">{euros(l.prix_total)}</td>
+                        </tr>
+                      ))}
+                    </Fragment>
                   ))}
+                  {(c.sections.length > 1 || sec.nom) && (
+                    <tr className="border-b border-border/60">
+                      <td colSpan={4} className="py-1.5 text-right font-semibold">Sous-total {sec.nom || "Général"}</td>
+                      <td className="py-1.5 text-right font-semibold">{euros(sec.sousTotal)}</td>
+                    </tr>
+                  )}
                 </Fragment>
               ))}
               {c.coefficientDuree !== 1 && c.surchargeDuree !== 0 && (

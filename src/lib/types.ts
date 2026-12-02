@@ -194,12 +194,28 @@ export interface LignePrestation {
   prix_total: number | null;
   est_accessoire_auto: boolean;
   ligne_parent_id: string | null;
+  /** Section du devis (une salle, un lieu). NULL = bloc « Général ». */
+  section_id: string | null;
   charge: boolean;
   /** Specs saisies sur la ligne quand aucune référence catalogue ne correspond. */
   poids_kg: number | null;
   puissance_w: number | null;
   intensite_a: number | null;
   phase: "mono" | "tri" | null;
+}
+
+/**
+ * Section d'un devis : typiquement une salle (Chapiteau, Salle Lulu).
+ *
+ * Ce n'est PAS une ligne de devis : une section n'a ni quantité ni prix. Elle
+ * regroupe des lignes, qui restent classées par famille à l'intérieur.
+ */
+export interface DevisSection {
+  id: string;
+  devis_id: string;
+  nom: string;
+  ordre: number;
+  created_at?: string | null;
 }
 
 export type TypeMouvement = "sortie" | "retour";

@@ -32,6 +32,7 @@ export function LigneForm({
   submitLabel = "+ Ajouter la ligne",
   cancelHref,
   defaultCategorieId,
+  sectionId,
 }: {
   action: (formData: FormData) => void;
   references: Ref[];
@@ -45,6 +46,8 @@ export function LigneForm({
   submitLabel?: string;
   cancelHref?: string;
   defaultCategorieId?: string;
+  /** Section (salle) d'où le « + » a été cliqué : la ligne y naît. */
+  sectionId?: string | null;
 }) {
   const [referenceId, setReferenceId] = useState(ligne?.reference_id ?? "");
   const [designation, setDesignation] = useState(ligne?.designation ?? "");
@@ -146,6 +149,7 @@ export function LigneForm({
 
   return (
     <ModalForm action={action} className="space-y-3">
+      {sectionId ? <input type="hidden" name="section_id" value={sectionId} /> : null}
       <div className="grid gap-3 sm:grid-cols-2">
         {/* La catégorie se choisit en premier : c'est elle qui restreint le catalogue.
             Sans catégorie proposée (devis de vente), le champ n'offrirait que

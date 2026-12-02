@@ -18,12 +18,29 @@ export type DocLigne = {
   reference_id: string | null;
   /** Accessoire rattaché à une autre ligne (pieds d'un praticable, élingue d'une lyre…). */
   ligne_parent_id: string | null;
+  /** Section (salle) du devis. NULL = bloc général, en fin de document. */
+  section_id?: string | null;
+};
+
+/**
+ * Une section du document : une salle, avec ses familles et son sous-total.
+ *
+ * `nom` vide = le bloc général (ce qui n'appartient à aucune salle, et le cas d'un
+ * devis sans aucune section, qui doit rendre exactement comme avant).
+ */
+export type DocSection = {
+  nom: string;
+  groupes: { nom: string; items: DocLigne[] }[];
+  sousTotal: number;
 };
 
 export type DocContenu = {
   ent: ParametresEntreprise | null;
   client: { nom: string; adresse: string | null } | null;
   prestationNom: string;
+  /** Document découpé par salle. Toujours au moins une entrée. */
+  sections: DocSection[];
+  /** Toutes familles confondues, sections aplaties — pour les contrôles globaux. */
   groupes: { nom: string; items: DocLigne[] }[];
   transportTotal: number;
   coefficientDuree: number;
@@ -115,18 +132,43 @@ export async function assemblerContenuDocument(
   // Les familles organisent une PRESTATION : lumière, son, structure, technique.
   // Une vente cède des objets, elle n'a pas de plan de scène — le document les
   // liste d'une traite, comme le constructeur.
-  let groupes: { nom: string; items: DocLigne[] }[];
-  if (estVente) {
-    groupes = [{ nom: "", items: lignes }];
-  } else {
+  const faireGroupes = (ls: DocLigne[]): { nom: string; items: DocLigne[] }[] => {
+    if (estVente) return ls.length ? [{ nom: "", items: ls }] : [];
     const g = new Map<string, DocLigne[]>();
-    for (const l of lignes) {
+    for (const l of ls) {
       const nom = bucketPour(l.designation, l.categorie_id ? catById.get(l.categorie_id)?.nom ?? null : null);
       if (!g.has(nom)) g.set(nom, []);
       g.get(nom)!.push(l);
     }
-    groupes = ORDRE_BUCKETS.filter((b) => g.has(b)).map((nom) => ({ nom, items: g.get(nom)! }));
+    return ORDRE_BUCKETS.filter((b) => g.has(b)).map((nom) => ({ nom, items: g.get(nom)! }));
+  };
+  // Le sous-total d'une salle additionne les montants de la colonne « Montant HT »,
+  // donc le brut : c'est la même base que le sous-total du pied de document.
+  const brutDe = (ls: DocLigne[]) =>
+    Math.round(ls.reduce((t, l) => t + Number(l.prix_unitaire ?? 0) * l.quantite, 0) * 100) / 100;
+
+  // Sections (salles) du devis, dans leur ordre. Le bloc sans section ferme toujours
+  // le document : il porte les techniciens, le transport, ce qui n'est d'aucune salle.
+  const { data: sectionsData } = await supabase
+    .from("devis_section")
+    .select("id, nom, ordre")
+    .eq("devis_id", devisId)
+    .order("ordre");
+  const sectionsRows = (sectionsData ?? []) as { id: string; nom: string; ordre: number }[];
+
+  const sections: DocSection[] = [];
+  if (sectionsRows.length > 0) {
+    for (const sr of sectionsRows) {
+      const ls = lignes.filter((l) => l.section_id === sr.id);
+      sections.push({ nom: sr.nom, groupes: faireGroupes(ls), sousTotal: brutDe(ls) });
+    }
+    const reste = lignes.filter((l) => !l.section_id);
+    if (reste.length > 0) sections.push({ nom: "", groupes: faireGroupes(reste), sousTotal: brutDe(reste) });
+  } else {
+    // Devis sans section : une seule section anonyme → rendu identique à avant.
+    sections.push({ nom: "", groupes: faireGroupes(lignes), sousTotal: brutDe(lignes) });
   }
+  const groupes = sections.flatMap((sec) => sec.groupes);
 
   return {
     ent,
@@ -135,6 +177,7 @@ export async function assemblerContenuDocument(
       devis.nom && devis.nom !== "Devis" && devis.nom !== "Facture" && devis.nom !== prestation.nom
         ? `${prestation.nom} — ${devis.nom}`
         : prestation.nom,
+    sections,
     groupes,
     transportTotal,
     coefficientDuree,

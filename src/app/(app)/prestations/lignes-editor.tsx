@@ -7,12 +7,13 @@ import { Card } from "@/components/ui";
 import { Modal, ModalForm, ModalCancelButton } from "@/components/modal";
 import { LigneForm } from "./ligne-form";
 import { SubmitButton } from "@/components/submit-button";
+import { Field } from "@/components/form";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { IconHorsCatalogue } from "@/components/icons";
 import { SousLocationBadge } from "@/components/sous-location-badge";
 import { euros } from "@/lib/format";
 import { ETAT_LABELS, type EtatUnite } from "@/lib/types";
-import { addLigne, setLigneInline, deleteLigne, reordonnerLignes, ajouterAccessoireOptionnel, lierLigneAuCatalogue, setSpecsLigne } from "./actions";
+import { addLigne, setLigneInline, deleteLigne, reordonnerLignes, ajouterAccessoireOptionnel, lierLigneAuCatalogue, setSpecsLigne, ajouterSection, renommerSection, supprimerSection, deplacerSection } from "./actions";
 import { nomUnite } from "@/lib/unite";
 
 export type LigneData = {
@@ -23,6 +24,11 @@ export type LigneData = {
   options: { ruleId: string; nom: string }[];
 };
 export type BlocData = { catId: string | null; nom: string; lignes: LigneData[] };
+/**
+ * Une section du devis : typiquement une salle. `id` à null = bloc « Général »,
+ * qui ferme la liste et recueille ce qui n'appartient à aucune salle.
+ */
+export type SectionData = { id: string | null; nom: string; blocs: BlocData[] };
 export type RefInfo = {
   nom: string; description: string | null;
   /** Nom court des unités (« Laser »), pour les désigner « Laser 3 ». */
@@ -42,8 +48,8 @@ type Cat = { id: string; nom: string; ordre?: number | null };
 // Masque les petites flèches +/− natives des champs numériques (affichage plus léger).
 const NO_SPIN = "[appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:m-0";
 
-export function LignesEditor({ prestationId, devisId, blocs, references, categories, arbreCategories, vente, infosRef }: {
-  prestationId: string; devisId: string; blocs: BlocData[]; references: Ref[]; categories: Cat[]; arbreCategories?: Cat[]; vente?: boolean; infosRef: Record<string, RefInfo>;
+export function LignesEditor({ prestationId, devisId, sections, references, categories, arbreCategories, vente, infosRef }: {
+  prestationId: string; devisId: string; sections: SectionData[]; references: Ref[]; categories: Cat[]; arbreCategories?: Cat[]; vente?: boolean; infosRef: Record<string, RefInfo>;
 }) {
   const router = useRouter();
   const [, start] = useTransition();
@@ -88,7 +94,13 @@ export function LignesEditor({ prestationId, devisId, blocs, references, categor
     start(async () => { await setLigneInline(prestationId, ligneId, fd); router.refresh(); });
   };
 
-  const catKey = (b: BlocData) => b.catId ?? "__divers";
+  // Un bloc est l'intersection d'une SECTION et d'une FAMILLE : sa clé porte les deux,
+  // sinon « Son » du Chapiteau et « Son » de la Salle Lulu seraient la même cible.
+  const SEP = "::";
+  const blocKey = (secId: string | null, catId: string | null) => `${secId ?? "__gen"}${SEP}${catId ?? "__divers"}`;
+  const tousBlocs = sections.flatMap((sec) =>
+    sec.blocs.map((b) => ({ secId: sec.id, catId: b.catId, key: blocKey(sec.id, b.catId), lignes: b.lignes })),
+  );
 
   // Drag & drop : réordonnancement DANS une catégorie et déplacement ENTRE catégories.
   // Détection par rectangles (fiable, sans scintillement) via listeners globaux.
@@ -140,29 +152,29 @@ export function LignesEditor({ prestationId, devisId, blocs, references, categor
       if (!d || !overCatFinal) return;
       if (over === d.id) return; // déposé sur lui-même
 
-      const blocCible = blocs.find((b) => catKey(b) === overCatFinal);
+      const blocCible = tousBlocs.find((b) => b.key === overCatFinal);
       if (!blocCible) return;
+      const bloc = blocCible;
+      const [secSource] = d.cat.split(SEP);
       const changeCategorie = overCatFinal !== d.cat;
+      const changeSection = (bloc.secId ?? "__gen") !== secSource;
 
-      // Ordre cible : on retire la ligne de sa catégorie et on l'insère dans la cible.
-      const idsCible = blocCible.lignes.map((l) => l.id).filter((x) => x !== d.id);
+      // Ordre cible : on retire la ligne de son bloc et on l'insère dans la cible.
+      const idsCible = bloc.lignes.map((l) => l.id).filter((x) => x !== d.id);
       const pos = over ? idsCible.indexOf(over) : -1;
       if (pos >= 0) idsCible.splice(pos, 0, d.id); else idsCible.push(d.id);
 
-      // Renumérotation GLOBALE (toutes catégories) → pas de collision d'ordre.
-      const ordreGlobal = blocs.flatMap((b) => {
-        const k = catKey(b);
-        if (k === overCatFinal) return idsCible;
-        return b.lignes.map((l) => l.id).filter((x) => x !== d.id);
-      });
+      // Renumérotation GLOBALE (tous blocs, toutes sections) → pas de collision d'ordre.
+      const ordreGlobal = tousBlocs.flatMap((b) =>
+        b.key === overCatFinal ? idsCible : b.lignes.map((l) => l.id).filter((x) => x !== d.id),
+      );
 
       start(async () => {
-        await reordonnerLignes(
-          prestationId,
-          ordreGlobal,
-          changeCategorie ? (blocCible.catId ?? null) : undefined,
-          changeCategorie ? d.id : undefined,
-        );
+        await reordonnerLignes(prestationId, ordreGlobal, {
+          categorieId: changeCategorie ? bloc.catId ?? null : undefined,
+          sectionId: changeSection ? bloc.secId ?? null : undefined,
+          ligneDeplacee: changeCategorie || changeSection ? d.id : undefined,
+        });
         router.refresh();
       });
     };
@@ -191,14 +203,58 @@ export function LignesEditor({ prestationId, devisId, blocs, references, categor
         onCancel={() => setDelId(null)}
         onConfirm={() => { const x = delId; setDelId(null); if (x) start(async () => { await deleteLigne(prestationId, x); router.refresh(); }); }} />
 
-      <section className="space-y-4">
-        {blocs.map((b) => {
+      <section className="space-y-6">
+        {sections.map((sec) => {
+          const sousTotal = sec.blocs.reduce(
+            (t, b) => t + b.lignes.reduce((x, l) => x + Number(l.prix_total ?? 0), 0), 0,
+          );
+          return (
+            <div key={sec.id ?? "__gen"} className="space-y-3">
+              {/* En-tête de section — absent sur un devis qui n'a aucune salle. */}
+              {sec.nom ? (
+                <div className="flex items-center gap-2 border-b-2 border-border pb-1.5">
+                  <h2 className="min-w-0 flex-1 truncate text-base font-bold">{sec.nom}</h2>
+                  {sec.id && (
+                    <>
+                      <form action={deplacerSection.bind(null, prestationId, devisId, sec.id, "haut")}>
+                        <button className="rounded px-1 text-muted hover:text-foreground" title="Monter">↑</button>
+                      </form>
+                      <form action={deplacerSection.bind(null, prestationId, devisId, sec.id, "bas")}>
+                        <button className="rounded px-1 text-muted hover:text-foreground" title="Descendre">↓</button>
+                      </form>
+                      <Modal trigger={<>Renommer</>} title="Renommer la section"
+                        triggerClassName="rounded px-1.5 text-xs text-muted hover:text-foreground">
+                        <ModalForm action={renommerSection.bind(null, prestationId, sec.id)} className="space-y-3">
+                          <Field label="Nom de la section" name="nom" defaultValue={sec.nom} required />
+                          <div className="flex items-center gap-3"><SubmitButton>Enregistrer</SubmitButton><ModalCancelButton /></div>
+                        </ModalForm>
+                      </Modal>
+                      <Modal trigger={<>✕</>} title={`Supprimer « ${sec.nom} »`}
+                        triggerClassName="rounded px-1.5 text-muted hover:text-red-600">
+                        <ModalForm action={supprimerSection.bind(null, prestationId, sec.id)} className="space-y-3">
+                          <p className="text-sm">Que faire de ses {sec.blocs.reduce((t, b) => t + b.lignes.length, 0)} ligne(s) ?</p>
+                          <div className="flex flex-col gap-2">
+                            <button name="mode" value="general" className="rounded-lg border border-border px-3 py-2 text-sm hover:bg-background">
+                              Les garder dans Général
+                            </button>
+                            <button name="mode" value="lignes" className="rounded-lg border border-border px-3 py-2 text-sm text-red-600 hover:bg-background">
+                              Les supprimer avec la section
+                            </button>
+                          </div>
+                          <ModalCancelButton />
+                        </ModalForm>
+                      </Modal>
+                    </>
+                  )}
+                </div>
+              ) : null}
+              {sec.blocs.map((b) => {
           const total = b.lignes.reduce((s, l) => s + Number(l.prix_total ?? 0), 0);
           return (
             <div
-              key={catKey(b)}
-              data-bloc={catKey(b)}
-              className={`rounded-xl transition-colors ${dragId && overCat === catKey(b) && overCat !== dragCat ? "bg-primary/5 ring-1 ring-dashed ring-primary/40" : ""}`}
+              key={blocKey(sec.id, b.catId)}
+              data-bloc={blocKey(sec.id, b.catId)}
+              className={`rounded-xl transition-colors ${dragId && overCat === blocKey(sec.id, b.catId) && overCat !== dragCat ? "bg-primary/5 ring-1 ring-dashed ring-primary/40" : ""}`}
             >
               <h3 className="mb-1 text-sm font-semibold">{b.nom}{b.lignes.length > 0 && <span className="text-muted"> · {euros(total)}</span>}</h3>
               {b.lignes.length > 0 && (
@@ -215,11 +271,11 @@ export function LignesEditor({ prestationId, devisId, blocs, references, categor
                   {b.lignes.map((l) => {
                     const remiseVisible = remiseOpen.has(l.id) || l.remise_valeur > 0;
                     return (
-                      <div key={l.id} data-ligne={l.id} data-cat={catKey(b)}
+                      <div key={l.id} data-ligne={l.id} data-cat={blocKey(sec.id, b.catId)}
                         className={`${dragId === l.id ? "opacity-40" : ""} ${overId === l.id && dragId && dragId !== l.id ? "bg-primary/10 ring-1 ring-inset ring-primary" : ""}`}>
                         <div className="group flex items-center gap-2 px-2 py-1.5">
                           {/* Poignée (visible au survol ; toujours visible sur tactile) */}
-                          <button type="button" onPointerDown={(e) => onDown(e, l.id, catKey(b))}
+                          <button type="button" onPointerDown={(e) => onDown(e, l.id, blocKey(sec.id, b.catId))}
                             className="w-4 shrink-0 cursor-grab touch-none text-center text-muted opacity-0 transition-opacity hover:text-foreground active:cursor-grabbing group-hover:opacity-100 [@media(hover:none)]:opacity-100" title="Déplacer" aria-label="Déplacer">⠿</button>
                           {/* Désignation — cliquable pour la fiche produit si liée au catalogue */}
                           {/* Toute la ligne ouvre la fiche : caractéristiques et unités si elle
@@ -296,11 +352,29 @@ export function LignesEditor({ prestationId, devisId, blocs, references, categor
               )}
               <Modal trigger={<>+ Ajouter un élément</>} title={`Ajouter — ${b.nom}`}
                 triggerClassName="flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-border py-2.5 text-sm text-muted hover:border-primary hover:text-primary">
-                <LigneForm action={addLigne.bind(null, prestationId, devisId)} references={references} categories={categories} arbreCategories={arbreCategories} vente={vente} defaultCategorieId={b.catId ?? undefined} />
+                <LigneForm action={addLigne.bind(null, prestationId, devisId)} references={references} categories={categories} arbreCategories={arbreCategories} vente={vente} defaultCategorieId={b.catId ?? undefined} sectionId={sec.id} />
               </Modal>
             </div>
           );
+              })}
+              {sec.nom ? (
+                <div className="flex justify-end border-t border-border pt-1.5 text-sm">
+                  <span className="text-muted">Sous-total {sec.nom}</span>
+                  <span className="ml-3 font-semibold tabular-nums">{euros(sousTotal)}</span>
+                </div>
+              ) : null}
+            </div>
+          );
         })}
+
+        {/* Une section n'est pas une ligne : elle n'a ni quantité ni prix. */}
+        <Modal trigger={<>+ Ajouter une section</>} title="Nouvelle section"
+          triggerClassName="flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-border py-2.5 text-sm text-muted hover:border-primary hover:text-primary">
+          <ModalForm action={ajouterSection.bind(null, prestationId, devisId)} className="space-y-3">
+            <Field label="Nom de la section" name="nom" placeholder="Chapiteau, Salle Lulu…" required />
+            <div className="flex items-center gap-3"><SubmitButton>Créer</SubmitButton><ModalCancelButton /></div>
+          </ModalForm>
+        </Modal>
       </section>
     </>
   );

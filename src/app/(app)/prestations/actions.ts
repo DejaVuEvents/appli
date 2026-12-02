@@ -9,7 +9,7 @@ import { montantLigne, coutTransport, periodeReservation, montantRemise, totalAp
 import { totalDevis } from "@/lib/acompte";
 import { BUCKET_PRIVE } from "@/lib/storage";
 import { extraireMaterielPdf } from "@/lib/gemini";
-import { copierDevisDans, copieLigne } from "@/lib/devis-copie";
+import { copierDevisDans, copieLigne, copierSections } from "@/lib/devis-copie";
 import { ROLES_MEMBRE } from "@/lib/roles";
 import { coutKmVehicule } from "@/lib/vehicule";
 import { synchroniserEcritureDevisSigne, rattacherOuCreerEcritureFacture } from "@/lib/tresorerie-sync";
@@ -528,6 +528,9 @@ export async function duplicerDevis(devisId: string) {
     .single();
   if (error) throw new Error(error.message);
 
+  // Sections d'abord : les lignes s'y rattachent par la correspondance renvoyée.
+  const sectionMap = await copierSections(supabase, devisId, nouveau.id);
+
   // Copie des lignes en conservant la hiérarchie parent -> accessoires.
   const { data: lignes } = await supabase
     .from("ligne_prestation")
@@ -539,14 +542,14 @@ export async function duplicerDevis(devisId: string) {
   for (const l of toInsert) {
     const { data: ins } = await supabase
       .from("ligne_prestation")
-      .insert(copieLigne(l, src.prestation_id, nouveau.id, null))
+      .insert(copieLigne(l, src.prestation_id, nouveau.id, null, sectionMap))
       .select("id")
       .single();
     if (ins) idMap.set(l.id, ins.id);
   }
   for (const l of (lignes ?? []).filter((x) => x.ligne_parent_id)) {
     const newParent = idMap.get(l.ligne_parent_id as string) ?? null;
-    await supabase.from("ligne_prestation").insert(copieLigne(l, src.prestation_id, nouveau.id, newParent));
+    await supabase.from("ligne_prestation").insert(copieLigne(l, src.prestation_id, nouveau.id, newParent, sectionMap));
   }
 
   // Copie du transport
@@ -682,7 +685,7 @@ async function resoudreLigne(supabase: Supa, formData: FormData) {
 /** (Ré)génère les accessoires obligatoires d'une ligne parente (prix à plat catalogue). */
 async function genererAccessoiresAuto(
   supabase: Supa,
-  args: { prestationId: string; devisId: string; parentId: string; referenceId: string; quantiteParent: number },
+  args: { prestationId: string; devisId: string; parentId: string; referenceId: string; quantiteParent: number; sectionId?: string | null },
 ) {
   await supabase.from("ligne_prestation").delete().eq("ligne_parent_id", args.parentId);
 
@@ -703,6 +706,8 @@ async function genererAccessoiresAuto(
     await supabase.from("ligne_prestation").insert({
       prestation_id: args.prestationId,
       devis_id: args.devisId,
+      // Un accessoire vit dans la même salle que la ligne qui l'entraîne.
+      section_id: args.sectionId ?? null,
       reference_id: r.reference_accessoire_id,
       designation: acc?.designation ?? acc?.nom ?? null,
       categorie_id: acc?.categorie_id ?? null,
@@ -722,9 +727,13 @@ export async function addLigne(prestationId: string, devisId: string, formData: 
   const L = await resoudreLigne(supabase, formData);
   if (!L.designation) throw new Error("Désignation requise");
 
+  // Le « + » est rendu par section : le formulaire porte la section d'origine, sinon
+  // la ligne atterrirait dans « Général » alors qu'elle a été ajoutée dans une salle.
+  const sectionId = str(formData.get("section_id"));
+
   const { data: ligne, error } = await supabase
     .from("ligne_prestation")
-    .insert({ prestation_id: prestationId, devis_id: devisId, est_accessoire_auto: false, ...L })
+    .insert({ prestation_id: prestationId, devis_id: devisId, est_accessoire_auto: false, section_id: sectionId ?? null, ...L })
     .select("id")
     .single();
   if (error) throw new Error(error.message);
@@ -736,6 +745,7 @@ export async function addLigne(prestationId: string, devisId: string, formData: 
       parentId: ligne.id,
       referenceId: L.reference_id,
       quantiteParent: L.quantite,
+      sectionId: sectionId ?? null,
     });
   }
   await toucherDevis(supabase, devisId);
@@ -757,7 +767,7 @@ export async function lierLigneAuCatalogue(prestationId: string, ligneId: string
 
   const { data: ligne } = await supabase
     .from("ligne_prestation")
-    .select("devis_id, quantite, categorie_id")
+    .select("devis_id, quantite, categorie_id, section_id")
     .eq("id", ligneId)
     .maybeSingle();
   if (!ligne) return;
@@ -781,6 +791,7 @@ export async function lierLigneAuCatalogue(prestationId: string, ligneId: string
       parentId: ligneId,
       referenceId,
       quantiteParent: ligne.quantite,
+      sectionId: (ligne.section_id as string | null) ?? null,
     });
     await toucherDevis(supabase, ligne.devis_id);
   }
@@ -861,18 +872,116 @@ export async function setLigneInline(prestationId: string, ligneId: string, form
   revalidatePath(`/prestations/${prestationId}`);
 }
 
-/** Réordonne les lignes d'une catégorie (nouvel ordre = position dans la liste). Peut aussi
- *  déplacer une ligne vers une autre catégorie (categorieId fourni pour la ligne déplacée). */
-export async function reordonnerLignes(prestationId: string, ligneIds: string[], categorieId?: string | null, ligneDeplacee?: string) {
+/**
+ * Réordonne les lignes (nouvel ordre = position dans la liste).
+ *
+ * Le même geste déplace aussi la ligne glissée vers une autre catégorie et/ou une
+ * autre section : un bloc est l'intersection des deux, on ne peut pas traiter l'un
+ * sans l'autre. Les accessoires suivent leur parent, sinon une élingue resterait
+ * dans la salle que sa lyre vient de quitter.
+ */
+export async function reordonnerLignes(
+  prestationId: string,
+  ligneIds: string[],
+  opts?: { categorieId?: string | null; sectionId?: string | null; ligneDeplacee?: string },
+) {
   const supabase = await createSupabase();
+  const { categorieId, sectionId, ligneDeplacee } = opts ?? {};
   let devisId: string | null = null;
   for (let i = 0; i < ligneIds.length; i++) {
     const patch: Record<string, number | string | null> = { ordre: i + 1 };
-    if (categorieId !== undefined && ligneIds[i] === ligneDeplacee) patch.categorie_id = categorieId;
+    if (ligneIds[i] === ligneDeplacee) {
+      if (categorieId !== undefined) patch.categorie_id = categorieId;
+      if (sectionId !== undefined) patch.section_id = sectionId;
+    }
     const { data: l } = await supabase.from("ligne_prestation").update(patch).eq("id", ligneIds[i]).select("devis_id").maybeSingle();
     if (l?.devis_id) devisId = l.devis_id;
   }
+  if (ligneDeplacee && sectionId !== undefined) {
+    await supabase.from("ligne_prestation").update({ section_id: sectionId }).eq("ligne_parent_id", ligneDeplacee);
+  }
   if (devisId) await toucherDevis(supabase, devisId);
+  revalidatePath(`/prestations/${prestationId}`);
+}
+
+// ---------- Sections de devis ----------
+
+/**
+ * Une section regroupe les lignes d'une salle. Elle n'a ni quantité ni prix : c'est
+ * précisément ce qui la distingue des lignes de titre à 0 € qu'elle remplace.
+ */
+export async function ajouterSection(prestationId: string, devisId: string, formData: FormData) {
+  const supabase = await createSupabase();
+  const nom = str(formData.get("nom"));
+  if (!nom) throw new Error("Nom de section requis");
+  const { data: derniere } = await supabase
+    .from("devis_section")
+    .select("ordre")
+    .eq("devis_id", devisId)
+    .order("ordre", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  const { error } = await supabase
+    .from("devis_section")
+    .insert({ devis_id: devisId, nom, ordre: Number(derniere?.ordre ?? 0) + 1 });
+  if (error) throw new Error(error.message);
+  await toucherDevis(supabase, devisId);
+  revalidatePath(`/prestations/${prestationId}`);
+}
+
+export async function renommerSection(prestationId: string, sectionId: string, formData: FormData) {
+  const supabase = await createSupabase();
+  const nom = str(formData.get("nom"));
+  if (!nom) throw new Error("Nom de section requis");
+  const { data, error } = await supabase
+    .from("devis_section")
+    .update({ nom })
+    .eq("id", sectionId)
+    .select("devis_id")
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (data?.devis_id) await toucherDevis(supabase, data.devis_id);
+  revalidatePath(`/prestations/${prestationId}`);
+}
+
+/**
+ * Supprime une section. `mode` dit ce qu'il advient de ses lignes : « general » les
+ * reverse dans le bloc Général, « lignes » les supprime avec la section. Sans ce
+ * choix explicite, supprimer une salle ferait disparaître son matériel en silence.
+ */
+export async function supprimerSection(prestationId: string, sectionId: string, formData: FormData) {
+  const supabase = await createSupabase();
+  const mode = str(formData.get("mode")) === "lignes" ? "lignes" : "general";
+  const { data: sec } = await supabase.from("devis_section").select("devis_id").eq("id", sectionId).maybeSingle();
+  if (mode === "lignes") {
+    await supabase.from("ligne_prestation").delete().eq("section_id", sectionId);
+  } else {
+    await supabase.from("ligne_prestation").update({ section_id: null }).eq("section_id", sectionId);
+  }
+  const { error } = await supabase.from("devis_section").delete().eq("id", sectionId);
+  if (error) throw new Error(error.message);
+  if (sec?.devis_id) await toucherDevis(supabase, sec.devis_id);
+  revalidatePath(`/prestations/${prestationId}`);
+}
+
+/** Monte ou descend une section d'un cran. */
+export async function deplacerSection(prestationId: string, devisId: string, sectionId: string, sens: "haut" | "bas") {
+  const supabase = await createSupabase();
+  const { data } = await supabase
+    .from("devis_section")
+    .select("id, ordre")
+    .eq("devis_id", devisId)
+    .order("ordre");
+  const sections = (data ?? []) as { id: string; ordre: number }[];
+  const i = sections.findIndex((x) => x.id === sectionId);
+  const j = sens === "haut" ? i - 1 : i + 1;
+  if (i < 0 || j < 0 || j >= sections.length) return;
+  [sections[i], sections[j]] = [sections[j], sections[i]];
+  // Renumérotation complète : les ordres d'origine peuvent être égaux ou troués.
+  for (let k = 0; k < sections.length; k++) {
+    await supabase.from("devis_section").update({ ordre: k + 1 }).eq("id", sections[k].id);
+  }
+  await toucherDevis(supabase, devisId);
   revalidatePath(`/prestations/${prestationId}`);
 }
 
@@ -983,7 +1092,7 @@ export async function ajouterAccessoireOptionnel(
       .select("quantite_par_unite, accessoire:materiel_reference!reference_accessoire_id(id, nom, prix_location_jour, categorie_id)")
       .eq("id", regleId)
       .single(),
-    supabase.from("ligne_prestation").select("quantite").eq("id", parentLigneId).single(),
+    supabase.from("ligne_prestation").select("quantite, section_id").eq("id", parentLigneId).single(),
   ]);
 
   const acc = regle?.accessoire as unknown as
@@ -997,6 +1106,8 @@ export async function ajouterAccessoireOptionnel(
   const { error } = await supabase.from("ligne_prestation").insert({
     prestation_id: prestationId,
     devis_id: devisId,
+    // L'accessoire reste dans la salle de sa ligne parente.
+    section_id: (parent?.section_id as string | null) ?? null,
     reference_id: acc.id,
     designation: acc.nom,
     categorie_id: acc.categorie_id,

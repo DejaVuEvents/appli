@@ -189,6 +189,9 @@ export interface LignePrestation {
   quantite: number;
   nb_jours: number;
   prix_unitaire: number | null;
+  /** Prix auquel on obtient le matériel (achat, sous-traitance). Interne : sert à la
+   *  marge d'un devis de vente, n'apparaît jamais sur le document client. */
+  cout_achat_unitaire: number | null;
   remise_type: RemiseType;
   remise_valeur: number;
   prix_total: number | null;

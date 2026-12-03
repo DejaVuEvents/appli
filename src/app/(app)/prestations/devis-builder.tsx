@@ -99,6 +99,7 @@ export async function DevisBuilder(props: {
   const ligneData = (l: LignePrestation) => ({
     id: l.id, reference_id: l.reference_id, designation: l.designation, quantite: l.quantite, unite: l.unite,
     prix_unitaire: Number(l.prix_unitaire ?? 0), prix_total: l.prix_total,
+    cout_achat_unitaire: l.cout_achat_unitaire,
     remise_type: (l.remise_type as string) ?? "pct", remise_valeur: Number(l.remise_valeur ?? 0),
     est_accessoire_auto: l.est_accessoire_auto,
     ligne_parent_id: l.ligne_parent_id,
@@ -230,6 +231,19 @@ export async function DevisBuilder(props: {
 
   const totalTtc = Math.round(totalHT * (1 + tauxTva / 100) * 100) / 100;
 
+  // Marge d'une vente : ce qu'on paie le matériel face à ce qu'on le revend. Seules
+  // les lignes dont le coût est saisi entrent au calcul — les autres sont comptées à
+  // part, sinon la marge paraîtrait meilleure qu'elle n'est.
+  const lignesChiffrees = lignes.filter((l) => l.cout_achat_unitaire != null);
+  const coutAchatTotal = round2(lignesChiffrees.reduce((s, l) => s + Number(l.cout_achat_unitaire) * l.quantite, 0));
+  const revenuChiffre = round2(lignesChiffrees.reduce((s, l) => s + Number(l.prix_total ?? 0), 0));
+  // La remise globale réduit vraiment l'encaissement : on en impute la part qui revient
+  // à ces lignes, sinon la marge serait surévaluée.
+  const remisePart = netLignes > 0 ? round2(remiseGlobale * (revenuChiffre / netLignes)) : 0;
+  const revenuNetChiffre = round2(revenuChiffre - remisePart);
+  const margeVente = round2(revenuNetChiffre - coutAchatTotal);
+  const sansCout = lignes.filter((l) => l.cout_achat_unitaire == null).length;
+
   return (
     <div className="lg:flex lg:items-start lg:gap-6">
       {/* Colonne principale : catégories + transport + remise + marge */}
@@ -285,6 +299,43 @@ export async function DevisBuilder(props: {
           </Card>
         </section>
           </>
+        )}
+
+        {/* Marge d'une vente — interne, rien de tout ceci ne part au client. */}
+        {estVente && (
+          <section>
+            <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-muted">Marge</h2>
+            <Card className="p-5">
+              {lignesChiffrees.length === 0 ? (
+                <p className="text-sm text-muted">
+                  Saisis le coût d&apos;achat dans la colonne « Coût » pour voir la marge.
+                </p>
+              ) : (
+                <div className="space-y-1 text-sm">
+                  <div className="flex justify-between"><span className="text-muted">Prix de vente</span><span>{euros(revenuChiffre)}</span></div>
+                  {remisePart > 0 && (
+                    <div className="flex justify-between"><span className="text-muted">Remise globale (part)</span><span className="text-red-600">− {euros(remisePart)}</span></div>
+                  )}
+                  <div className="flex justify-between"><span className="text-muted">Coût d&apos;achat</span><span className="text-red-600">− {euros(coutAchatTotal)}</span></div>
+                  <div className="mt-2 flex justify-between border-t border-border pt-2 font-bold">
+                    <span>Marge brute</span>
+                    <span className={margeVente >= 0 ? "text-green-700" : "text-red-600"}>
+                      {margeVente >= 0 ? "+" : ""}{euros(margeVente)}
+                      {revenuNetChiffre > 0 && <span className="ml-2 text-xs font-normal text-muted">({Math.round((margeVente / revenuNetChiffre) * 100)} %)</span>}
+                    </span>
+                  </div>
+                </div>
+              )}
+              {/* Un chiffre partiel doit dire qu'il est partiel. */}
+              {lignesChiffrees.length > 0 && sansCout > 0 && (
+                <p className="mt-3 border-t border-border pt-2 text-xs text-muted">
+                  {sansCout === 1
+                    ? "Une ligne n'a pas de coût saisi : elle reste hors de ce calcul."
+                    : `${sansCout} lignes n'ont pas de coût saisi : elles restent hors de ce calcul.`}
+                </p>
+              )}
+            </Card>
+          </section>
         )}
 
         {/* Marge sous-location */}

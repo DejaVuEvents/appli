@@ -53,6 +53,10 @@ export function LigneForm({
   const [designation, setDesignation] = useState(ligne?.designation ?? "");
   const [categorieId, setCategorieId] = useState(ligne?.categorie_id ?? defaultCategorieId ?? "");
   const [prix, setPrix] = useState(String(ligne?.prix_unitaire ?? ""));
+  // Vente : ce qu'on paie le matériel, pour voir la marge en le saisissant.
+  const [cout, setCout] = useState(String(ligne?.cout_achat_unitaire ?? ""));
+  const [qte, setQte] = useState(String(ligne?.quantite ?? 1));
+  const margeUnit = prix !== "" && cout !== "" ? Number(prix) - Number(cout) : null;
 
   const labelOf = (r: Ref) => r.designation ?? r.nom;
   const selected = references.find((r) => r.id === referenceId);
@@ -284,17 +288,41 @@ export function LigneForm({
         </div>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-4">
+      <div className={`grid gap-3 ${vente ? "sm:grid-cols-5" : "sm:grid-cols-4"}`}>
         <label className="block">
           <span className="mb-1 block text-sm font-medium">Quantité</span>
-          <input name="quantite" type="number" min="1" defaultValue={ligne?.quantite ?? 1} onWheel={noWheel} className={input} />
+          <input
+            name="quantite"
+            type="number"
+            min="1"
+            value={qte}
+            onChange={(e) => setQte(e.target.value)}
+            onWheel={noWheel}
+            className={input}
+          />
         </label>
         <label className="block">
           <span className="mb-1 block text-sm font-medium">Unité</span>
           <input name="unite" defaultValue={ligne?.unite ?? ""} placeholder="(ex. mètres)" className={input} />
         </label>
+        {vente && (
+          <label className="block">
+            <span className="mb-1 block text-sm font-medium">Coût d&apos;achat (€)</span>
+            <input
+              name="cout_achat_unitaire"
+              type="number"
+              step="0.01"
+              value={cout}
+              onChange={(e) => setCout(e.target.value)}
+              onWheel={noWheel}
+              placeholder="unitaire"
+              className={input}
+            />
+            <span className="mt-1 block text-[11px] text-muted">Interne, jamais sur le devis.</span>
+          </label>
+        )}
         <label className="block">
-          <span className="mb-1 block text-sm font-medium">Prix unitaire (€)</span>
+          <span className="mb-1 block text-sm font-medium">{vente ? "Prix de vente (€)" : "Prix unitaire (€)"}</span>
           <input
             name="prix_unitaire"
             type="number"
@@ -304,6 +332,12 @@ export function LigneForm({
             onWheel={noWheel}
             className={input}
           />
+          {vente && margeUnit !== null && (
+            <span className={`mt-1 block text-[11px] ${margeUnit >= 0 ? "text-green-700 dark:text-green-400" : "text-red-600"}`}>
+              Marge {margeUnit >= 0 ? "+" : ""}{euros(margeUnit * (Number(qte) || 1))}
+              {Number(prix) > 0 && ` (${Math.round((margeUnit / Number(prix)) * 100)} %)`}
+            </span>
+          )}
         </label>
         <div className="grid grid-cols-2 gap-2">
           <label className="block">

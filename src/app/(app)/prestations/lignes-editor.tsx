@@ -19,6 +19,8 @@ import { nomUnite } from "@/lib/unite";
 export type LigneData = {
   id: string; reference_id: string | null; designation: string | null; quantite: number; unite: string | null;
   prix_unitaire: number; prix_total: number | null; remise_type: string; remise_valeur: number;
+  /** Vente : ce qu'on paie le matériel. Interne, jamais sur le document client. */
+  cout_achat_unitaire?: number | null;
   est_accessoire_auto: boolean; ligne_parent_id?: string | null;
   poids_kg?: number | null; puissance_w?: number | null; intensite_a?: number | null; phase?: string | null;
   options: { ruleId: string; nom: string }[];
@@ -184,13 +186,13 @@ export function LignesEditor({ prestationId, devisId, sections, references, cate
     if (rafRef.current == null) rafRef.current = requestAnimationFrame(autoScrollTick);
   };
 
-  const InlineNum = ({ l, champ, val, w, step = "0.01", suffix }: { l: LigneData; champ: string; val: number; w: string; step?: string; suffix?: string }) => (
+  const InlineNum = ({ l, champ, val, w, step = "0.01", suffix, placeholder }: { l: LigneData; champ: string; val: number | null; w: string; step?: string; suffix?: string; placeholder?: string }) => (
     <span className="inline-flex items-center gap-0.5">
       <input
         key={`${l.id}-${champ}-${val}`}
-        type="number" step={step} min="0" inputMode="decimal" defaultValue={val}
+        type="number" step={step} min="0" inputMode="decimal" defaultValue={val ?? ""} placeholder={placeholder}
         onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
-        onBlur={(e) => { const v = Number(e.target.value.replace(",", ".")); if (v !== val) inline(l.id, champ, v); }}
+        onBlur={(e) => { const t = e.target.value.trim(); const v = t === "" ? 0 : Number(t.replace(",", ".")); if (v !== (val ?? 0)) inline(l.id, champ, v); }}
         className={`${w} ${NO_SPIN} rounded-md border border-transparent bg-transparent px-1.5 py-0.5 text-right text-sm hover:border-border focus:border-primary focus:bg-background focus:outline-none`}
       />
       {suffix && <span className="text-xs text-muted">{suffix}</span>}
@@ -264,7 +266,8 @@ export function LignesEditor({ prestationId, devisId, sections, references, cate
                     <span className="w-4 shrink-0" />
                     <span className="min-w-0 flex-1">Désignation</span>
                     <span className="w-16 shrink-0 text-right">Qté</span>
-                    <span className="w-24 shrink-0 text-right">P.U. HT</span>
+                    {vente && <span className="w-20 shrink-0 text-right">Coût</span>}
+                    <span className="w-24 shrink-0 text-right">{vente ? "Vente" : "P.U. HT"}</span>
                     <span className="w-24 shrink-0 text-right">Total</span>
                     <span className="w-16 shrink-0" />
                   </div>
@@ -306,6 +309,12 @@ export function LignesEditor({ prestationId, devisId, sections, references, cate
                           </span>
                           {/* Qté (pas de 1) */}
                           <span className="flex w-16 shrink-0 justify-end"><InlineNum l={l} champ="quantite" val={l.quantite} w="w-12" step="1" /></span>
+                          {/* Coût d'achat — vente seulement, et jamais sur le document client */}
+                          {vente && (
+                            <span className="flex w-20 shrink-0 items-center justify-end">
+                              <InlineNum l={l} champ="cout_achat_unitaire" val={l.cout_achat_unitaire ?? null} w="w-14" placeholder="—" />
+                            </span>
+                          )}
                           {/* P.U. HT */}
                           <span className="flex w-24 shrink-0 items-center justify-end"><InlineNum l={l} champ="prix_unitaire" val={l.prix_unitaire} w="w-16" suffix="€" /></span>
                           {/* Total */}

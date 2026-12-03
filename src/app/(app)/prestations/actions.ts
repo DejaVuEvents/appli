@@ -665,6 +665,9 @@ async function resoudreLigne(supabase: Supa, formData: FormData) {
   }
 
   const quantite = Math.max(1, num(formData.get("quantite")) ?? 1);
+  // Coût d'obtention du matériel (devis de vente). Absent du formulaire sur une
+  // location : on renvoie null plutôt que 0, qui se lirait comme « gratuit ».
+  const coutAchat = num(formData.get("cout_achat_unitaire"));
   const type = remiseType(formData.get("remise_type"));
   const remiseValeur = num(formData.get("remise_valeur")) ?? 0;
   const { net } = montantLigne({ prixUnitaire: prixUnitaire ?? 0, quantite, remiseType: type, remiseValeur });
@@ -676,6 +679,7 @@ async function resoudreLigne(supabase: Supa, formData: FormData) {
     categorie_id: categorieId,
     quantite,
     prix_unitaire: prixUnitaire ?? 0,
+    cout_achat_unitaire: coutAchat,
     remise_type: type,
     remise_valeur: remiseValeur,
     prix_total: net,
@@ -850,6 +854,20 @@ export async function setLigneInline(prestationId: string, ligneId: string, form
   if (!l) return;
   const champ = str(formData.get("champ"));
   const valeur = num(formData.get("valeur")) ?? 0;
+
+  // Le coût d'achat ne change pas ce qu'on facture : il se range seul, sans recalcul
+  // du total de la ligne.
+  if (champ === "cout_achat_unitaire") {
+    const { error } = await supabase
+      .from("ligne_prestation")
+      .update({ cout_achat_unitaire: Math.max(0, valeur) })
+      .eq("id", ligneId);
+    if (error) throw new Error(error.message);
+    if (l.devis_id) await toucherDevis(supabase, l.devis_id);
+    revalidatePath(`/prestations/${prestationId}`);
+    return;
+  }
+
   const patch: Record<string, number | string> = {
     prix_unitaire: Number(l.prix_unitaire ?? 0),
     quantite: Number(l.quantite ?? 1),

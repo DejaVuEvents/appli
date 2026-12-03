@@ -24,6 +24,13 @@ export default async function EditLignePage({
   const devisId = (ligne as LignePrestation).devis_id;
   const retour = devisId ? `/prestations/devis/${devisId}?edit=1` : `/prestations/${id}`;
 
+  // La nature du devis commande les champs : sans elle, le coût d'achat d'une vente
+  // n'est pas affiché — donc pas renvoyé, donc effacé à l'enregistrement.
+  const { data: devis } = devisId
+    ? await supabase.from("devis").select("nature").eq("id", devisId).maybeSingle()
+    : { data: null };
+  const vente = (devis as { nature?: string | null } | null)?.nature === "vente";
+
   const categories = (cats ?? []) as { id: string; nom: string; ordre?: number | null; parent_id: string | null }[];
 
   return (
@@ -35,6 +42,7 @@ export default async function EditLignePage({
           references={refs ?? []}
           categories={categories}
           ligne={ligne as LignePrestation}
+          vente={vente}
           submitLabel="Enregistrer"
           cancelHref={retour}
         />

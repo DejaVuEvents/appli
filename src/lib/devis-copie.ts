@@ -48,6 +48,7 @@ export function copieLigne(
     categorie_id: l.categorie_id,
     quantite: l.quantite,
     prix_unitaire: l.prix_unitaire,
+    cout_achat_unitaire: l.cout_achat_unitaire,
     remise_type: l.remise_type,
     remise_valeur: l.remise_valeur,
     prix_total: l.prix_total,

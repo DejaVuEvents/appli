@@ -205,19 +205,12 @@ export async function DevisBuilder(props: {
   // est neutralisé quoi qu'il y ait en base.
   const coeff = estVente ? 1 : Number(devis.coefficient_duree ?? 0) > 0 ? Number(devis.coefficient_duree) : 1;
 
-  // Marge sous-location (coût fournisseur et revenu matos externe suivent la durée).
+  // Ce que le matériel sous-loué nous coûte (il suit la durée, comme son prix).
   const coutFournisseurTotal = coeff * lignes.reduce((s, l) => {
     if (!l.reference_id) return s;
     const r = refMap.get(l.reference_id);
     return r?.cout_location_jour != null ? s + Number(r.cout_location_jour) * l.quantite : s;
   }, 0);
-  const revenusExterne = coeff * lignes.reduce((s, l) => {
-    if (!l.reference_id) return s;
-    const r = refMap.get(l.reference_id);
-    return r?.cout_location_jour != null ? s + Number(l.prix_total ?? 0) : s;
-  }, 0);
-  const margeExterne = revenusExterne - coutFournisseurTotal;
-  const hasMargeFournisseur = coutFournisseurTotal > 0;
 
   // Coefficient multi-jours d'abord, remise globale ensuite.
   const sousTotalBrut = lignes.reduce((s, l) => s + Number(l.prix_unitaire ?? 0) * l.quantite, 0);
@@ -231,22 +224,20 @@ export async function DevisBuilder(props: {
 
   const totalTtc = Math.round(totalHT * (1 + tauxTva / 100) * 100) / 100;
 
-  // Marge d'une vente : ce qu'on paie le matériel face à ce qu'on le revend. Seules
-  // les lignes dont le coût est saisi entrent au calcul — les autres sont comptées à
-  // part, sinon la marge paraîtrait meilleure qu'elle n'est.
+  // Ce qu'on garde, d'un seul tenant : le total encaissé moins ce que le matériel
+  // nous coûte — sous-location sur une presta, achat sur une vente. Le total HT porte
+  // déjà la remise globale, inutile de la réimputer ligne à ligne.
   const lignesChiffrees = lignes.filter((l) => l.cout_achat_unitaire != null);
   const coutAchatTotal = round2(lignesChiffrees.reduce((s, l) => s + Number(l.cout_achat_unitaire) * l.quantite, 0));
-  const revenuChiffre = round2(lignesChiffrees.reduce((s, l) => s + Number(l.prix_total ?? 0), 0));
-  // La remise globale réduit vraiment l'encaissement : on en impute la part qui revient
-  // à ces lignes, sinon la marge serait surévaluée.
-  const remisePart = netLignes > 0 ? round2(remiseGlobale * (revenuChiffre / netLignes)) : 0;
-  const revenuNetChiffre = round2(revenuChiffre - remisePart);
-  const margeVente = round2(revenuNetChiffre - coutAchatTotal);
-  const sansCout = lignes.filter((l) => l.cout_achat_unitaire == null).length;
+  const coutMatiere = round2(estVente ? coutAchatTotal : coutFournisseurTotal);
+  const gainNet = round2(totalHT - coutMatiere);
+  // Une ligne sans coût saisi n'est pas une ligne gratuite : on le dit, sinon la
+  // marge se lit comme complète.
+  const sansCout = estVente ? lignes.filter((l) => l.cout_achat_unitaire == null).length : 0;
 
   return (
     <div className="lg:flex lg:items-start lg:gap-6">
-      {/* Colonne principale : catégories + transport + remise + marge */}
+      {/* Colonne principale : catégories + transport + remise + durée */}
       <div className="min-w-0 flex-1 space-y-6">
         {estVente && (
           <p className="rounded-lg border border-border bg-surface px-3 py-2 text-xs text-muted">
@@ -300,63 +291,6 @@ export async function DevisBuilder(props: {
         </section>
           </>
         )}
-
-        {/* Marge d'une vente — interne, rien de tout ceci ne part au client. */}
-        {estVente && (
-          <section>
-            <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-muted">Marge</h2>
-            <Card className="p-5">
-              {lignesChiffrees.length === 0 ? (
-                <p className="text-sm text-muted">
-                  Saisis le coût d&apos;achat dans la colonne « Coût » pour voir la marge.
-                </p>
-              ) : (
-                <div className="space-y-1 text-sm">
-                  <div className="flex justify-between"><span className="text-muted">Prix de vente</span><span>{euros(revenuChiffre)}</span></div>
-                  {remisePart > 0 && (
-                    <div className="flex justify-between"><span className="text-muted">Remise globale (part)</span><span className="text-red-600">− {euros(remisePart)}</span></div>
-                  )}
-                  <div className="flex justify-between"><span className="text-muted">Coût d&apos;achat</span><span className="text-red-600">− {euros(coutAchatTotal)}</span></div>
-                  <div className="mt-2 flex justify-between border-t border-border pt-2 font-bold">
-                    <span>Marge brute</span>
-                    <span className={margeVente >= 0 ? "text-green-700" : "text-red-600"}>
-                      {margeVente >= 0 ? "+" : ""}{euros(margeVente)}
-                      {revenuNetChiffre > 0 && <span className="ml-2 text-xs font-normal text-muted">({Math.round((margeVente / revenuNetChiffre) * 100)} %)</span>}
-                    </span>
-                  </div>
-                </div>
-              )}
-              {/* Un chiffre partiel doit dire qu'il est partiel. */}
-              {lignesChiffrees.length > 0 && sansCout > 0 && (
-                <p className="mt-3 border-t border-border pt-2 text-xs text-muted">
-                  {sansCout === 1
-                    ? "Une ligne n'a pas de coût saisi : elle reste hors de ce calcul."
-                    : `${sansCout} lignes n'ont pas de coût saisi : elles restent hors de ce calcul.`}
-                </p>
-              )}
-            </Card>
-          </section>
-        )}
-
-        {/* Marge sous-location */}
-        {hasMargeFournisseur && (
-          <section>
-            <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-muted">Marge sous-location</h2>
-            <Card className="p-5">
-              <div className="space-y-1 text-sm">
-                <div className="flex justify-between"><span className="text-muted">Revenu client (matos externe)</span><span>{euros(revenusExterne)}</span></div>
-                <div className="flex justify-between"><span className="text-muted">Coût fournisseur</span><span className="text-red-600">− {euros(coutFournisseurTotal)}</span></div>
-                <div className="mt-2 flex justify-between border-t border-border pt-2 font-bold">
-                  <span>Marge brute sous-location</span>
-                  <span className={margeExterne >= 0 ? "text-green-700" : "text-red-600"}>
-                    {margeExterne >= 0 ? "+" : ""}{euros(margeExterne)}
-                    {revenusExterne > 0 && <span className="ml-2 text-xs font-normal text-muted">({Math.round((margeExterne / revenusExterne) * 100)} %)</span>}
-                  </span>
-                </div>
-              </div>
-            </Card>
-          </section>
-        )}
       </div>
 
       {/* Colonne droite : récapitulatif (statut, nom, totaux, actions) — collant */}
@@ -374,10 +308,28 @@ export async function DevisBuilder(props: {
             <div className="mt-1 flex justify-between border-t border-border pt-1.5 text-base font-bold"><span>Total HT</span><span>{euros(totalHT)}</span></div>
             {tauxTva > 0 && <div className="flex justify-between text-muted"><span>TVA {tauxTva} %</span><span>{euros(Math.round(totalHT * tauxTva) / 100)}</span></div>}
             <div className="flex justify-between font-semibold"><span>Total TTC</span><span>{euros(totalTtc)}</span></div>
-            <div className="mt-1 flex justify-between border-t border-border pt-1.5 font-bold">
-              <span className="flex items-center gap-1">Gain net{coutFournisseurTotal > 0 && <span className="text-[10px] font-normal text-muted" title="Total HT − coûts de sous-location">(hors sous-loc.)</span>}</span>
-              <span className={totalHT - coutFournisseurTotal >= 0 ? "text-green-700 dark:text-green-400" : "text-red-600"}>{euros(totalHT - coutFournisseurTotal)}</span>
+
+            {/* Ce qu'on garde — le seul endroit où la marge s'affiche. */}
+            {coutMatiere > 0 && (
+              <div className="mt-1 flex justify-between border-t border-border pt-1.5 text-muted">
+                <span>{estVente ? "Coût d'achat" : "Coût sous-loc."}</span>
+                <span className="text-red-600">− {euros(coutMatiere)}</span>
+              </div>
+            )}
+            <div className={`flex justify-between font-bold ${coutMatiere > 0 ? "" : "mt-1 border-t border-border pt-1.5"}`}>
+              <span>{estVente ? "Marge" : "Gain net"}</span>
+              <span className={gainNet >= 0 ? "text-green-700 dark:text-green-400" : "text-red-600"}>
+                {euros(gainNet)}
+                {totalHT > 0 && coutMatiere > 0 && (
+                  <span className="ml-1.5 text-xs font-normal text-muted">({Math.round((gainNet / totalHT) * 100)} %)</span>
+                )}
+              </span>
             </div>
+            {sansCout > 0 && (
+              <p className="pt-0.5 text-[11px] text-muted">
+                {sansCout === 1 ? "1 ligne sans coût d'achat saisi." : `${sansCout} lignes sans coût d'achat saisi.`}
+              </p>
+            )}
           </div>
         </Card>
 
